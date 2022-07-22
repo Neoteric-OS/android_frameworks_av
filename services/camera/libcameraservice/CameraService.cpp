@@ -2601,7 +2601,7 @@ Status CameraService::connectHelper(const sp<CALLBACK>& cameraCb, const std::str
     const std::string clientPackageName =
             clientAttribution.packageName.value_or(kUnknownPackageName);
 
-    sCurrPackageName = clientPackageName.c_str();
+    sCurrPackageName = clientPackageName;
 
     {
         // Acquire mServiceLock and prevent other clients from connecting
