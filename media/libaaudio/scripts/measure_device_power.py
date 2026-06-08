@@ -28,6 +28,8 @@ import subprocess
 import sys
 import time
 
+import utils.transport
+import utils.session
 # defaults
 PRE_DELAY_SECONDS = 0.5 # time to sleep before command to avoid adb unroot error
 DEFAULT_NUM_ITERATIONS = 5
