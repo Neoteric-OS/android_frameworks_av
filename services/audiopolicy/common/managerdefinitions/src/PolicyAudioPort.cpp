@@ -19,6 +19,8 @@
 #include "TypeConverter.h"
 #include "PolicyAudioPort.h"
 #include "HwModule.h"
+#include <audio_utils/audio_channel_mask_utils.h>
+#include <audio_utils/audio_pcm_format_utils.h>
 #include <policy.h>
 #include <system/audio.h>
 
@@ -136,6 +138,11 @@ void PolicyAudioPort::pickChannelMask(audio_channel_mask_t &pickedChannelMask,
         if (asAudioPort()->getType() != AUDIO_PORT_TYPE_MIX) {
             maxCount = UINT_MAX;
         }
+        // Only output mixer ports actually go through AudioFlinger's mixer, so
+        // only for those does mixer compatibility matter when breaking ties
+        // between candidates of the same channel count.
+        const bool isMixerOutputPort = !asAudioPort()->useInputChannelMask()
+                && asAudioPort()->getType() == AUDIO_PORT_TYPE_MIX;
         for (const auto channelMask : channelMasks) {
             uint32_t cnlCount;
             if (asAudioPort()->useInputChannelMask()) {
@@ -143,23 +150,25 @@ void PolicyAudioPort::pickChannelMask(audio_channel_mask_t &pickedChannelMask,
             } else {
                 cnlCount = audio_channel_count_from_out_mask(channelMask);
             }
-            if ((cnlCount > channelCount) && (cnlCount <= maxCount)) {
+            if (cnlCount > maxCount) {
+                continue;
+            }
+            if (cnlCount > channelCount) {
                 pickedChannelMask = channelMask;
                 channelCount = cnlCount;
+            } else if (cnlCount == channelCount && isMixerOutputPort
+                    && !audio_utils::isMixerCompatibleChannelMask(
+                            pickedChannelMask, FCC_2, maxCount)
+                    && audio_utils::isMixerCompatibleChannelMask(
+                            channelMask, FCC_2, maxCount)) {
+                // Prefer the candidate the mixer will actually accept, e.g. an
+                // INDEX mask over a non-canonical POSITION mask advertising the
+                // same channel count (seen on some USB devices).
+                pickedChannelMask = channelMask;
             }
         }
     }
 }
-
-/* format in order of increasing preference */
-const audio_format_t PolicyAudioPort::sPcmFormatCompareTable[] = {
-        AUDIO_FORMAT_DEFAULT,
-        AUDIO_FORMAT_PCM_16_BIT,
-        AUDIO_FORMAT_PCM_8_24_BIT,
-        AUDIO_FORMAT_PCM_24_BIT_PACKED,
-        AUDIO_FORMAT_PCM_32_BIT,
-        AUDIO_FORMAT_PCM_FLOAT,
-};
 
 int PolicyAudioPort::compareFormats(audio_format_t format1, audio_format_t format2)
 {
@@ -175,19 +184,9 @@ int PolicyAudioPort::compareFormats(audio_format_t format1, audio_format_t forma
         return -1;
     }
 
-    int index1 = -1, index2 = -1;
-    for (size_t i = 0;
-            (i < ARRAY_SIZE(sPcmFormatCompareTable)) && ((index1 == -1) || (index2 == -1));
-            i ++) {
-        if (sPcmFormatCompareTable[i] == format1) {
-            index1 = i;
-        }
-        if (sPcmFormatCompareTable[i] == format2) {
-            index2 = i;
-        }
-    }
-    // format1 not found => index1 < 0 => format2 > format1
-    // format2 not found => index2 < 0 => format2 < format1
+    // format not found => index < 0 => treated as worse than any found format
+    const int index1 = audio_utils::pcmFormatRankIndex(format1);
+    const int index2 = audio_utils::pcmFormatRankIndex(format2);
     return index1 - index2;
 }
 
@@ -224,12 +223,17 @@ void PolicyAudioPort::pickAudioProfile(uint32_t &samplingRate,
     if (!asAudioPort()->hasValidAudioProfile()) {
         return;
     }
-    audio_format_t bestFormat = sPcmFormatCompareTable[ARRAY_SIZE(sPcmFormatCompareTable) - 1];
+    audio_format_t bestFormat = audio_utils::pcmBestSinkFormat();
+
     // For mixed output and inputs, use best mixer output format.
     // Do not limit format otherwise
     if ((asAudioPort()->getType() != AUDIO_PORT_TYPE_MIX) || asAudioPort()->isDirectOutput()) {
         bestFormat = AUDIO_FORMAT_INVALID;
     }
+
+    const bool directOutput = asAudioPort()->isDirectOutput();
+    const bool inputChannelMask = asAudioPort()->useInputChannelMask();
+    uint32_t channelCount = directOutput ? UINT_MAX : 0;
 
     const AudioProfileVector& audioProfiles = asAudioPort()->getAudioProfiles();
     for (size_t i = 0; i < audioProfiles.size(); i ++) {
@@ -237,24 +241,58 @@ void PolicyAudioPort::pickAudioProfile(uint32_t &samplingRate,
             continue;
         }
         audio_format_t formatToCompare = audioProfiles[i]->getFormat();
-        if ((compareFormats(formatToCompare, format) > 0) &&
-                (compareFormats(formatToCompare, bestFormat) <= 0)) {
-            uint32_t pickedSamplingRate = 0;
-            audio_channel_mask_t pickedChannelMask = AUDIO_CHANNEL_NONE;
-            pickChannelMask(pickedChannelMask, audioProfiles[i]->getChannels());
-            pickSamplingRate(pickedSamplingRate, audioProfiles[i]->getSampleRates());
+        if (formatToCompare == AUDIO_FORMAT_DEFAULT
+                || compareFormats(formatToCompare, bestFormat) > 0) {
+            continue;
+        }
 
-            if (formatToCompare != AUDIO_FORMAT_DEFAULT && pickedChannelMask != AUDIO_CHANNEL_NONE
-                    && pickedSamplingRate != 0) {
-                format = formatToCompare;
-                channelMask = pickedChannelMask;
-                samplingRate = pickedSamplingRate;
-                // TODO: shall we return on the first one or still trying to pick a better Profile?
+        uint32_t pickedSamplingRate = 0;
+        audio_channel_mask_t pickedChannelMask = AUDIO_CHANNEL_NONE;
+        pickChannelMask(pickedChannelMask, audioProfiles[i]->getChannels());
+        pickSamplingRate(pickedSamplingRate, audioProfiles[i]->getSampleRates());
+
+        if (pickedChannelMask == AUDIO_CHANNEL_NONE || pickedSamplingRate == 0) {
+            continue;
+        }
+
+        // Precedence: Format > Channel count > Sampling rate
+        const uint32_t pickedChannelCount =
+                inputChannelMask ? audio_channel_count_from_in_mask(pickedChannelMask)
+                                 : audio_channel_count_from_out_mask(pickedChannelMask);
+        const int formatComparison = compareFormats(formatToCompare, format);
+        bool betterProfile = false;
+        const char* reason = "";
+        if (formatComparison > 0) {
+            betterProfile = true;
+            reason = "format";
+        } else if (formatComparison == 0) {
+            if (directOutput ? pickedChannelCount < channelCount
+                             : pickedChannelCount > channelCount) {
+                betterProfile = true;
+                reason = "channelCount";
+            } else if (pickedChannelCount == channelCount) {
+                if (directOutput ? pickedSamplingRate < samplingRate
+                                 : pickedSamplingRate > samplingRate) {
+                    betterProfile = true;
+                    reason = "samplingRate";
+                }
             }
         }
+
+        if (betterProfile) {
+            ALOGV("%s Port[nm:%s] select profile[%zu] reason=%s rate=%u format=0x%x "
+                  "mask=0x%x ch=%u previous rate=%u format=0x%x mask=0x%x ch=%u",
+                  __func__, asAudioPort()->getName().c_str(), i, reason, pickedSamplingRate,
+                  formatToCompare, pickedChannelMask, pickedChannelCount, samplingRate, format,
+                  channelMask, channelCount == UINT_MAX ? 0 : channelCount);
+            format = formatToCompare;
+            channelMask = pickedChannelMask;
+            samplingRate = pickedSamplingRate;
+            channelCount = pickedChannelCount;
+        }
     }
-    ALOGV("%s Port[nm:%s] profile rate=%d, format=%d, channels=%d", __FUNCTION__,
-            asAudioPort()->getName().c_str(), samplingRate, format, channelMask);
+    ALOGV("%s Port[nm:%s] profile rate=%u, format=0x%x, mask=0x%x", __func__,
+          asAudioPort()->getName().c_str(), samplingRate, format, channelMask);
 }
 
 status_t PolicyAudioPort::checkAudioProfile(

@@ -60,6 +60,7 @@
 #include <gui/DisplayEventReceiver.h>
 #include <utils/Looper.h>
 
+#include <android-base/properties.h>
 #include <android-base/stringprintf.h>
 using ::android::base::StringPrintf;
 
@@ -1577,9 +1578,7 @@ bool NuPlayer::Decoder::shouldEnableVsyncForVideo(
     bool isVideoCodec = (
         !strcasecmp(MEDIA_MIMETYPE_VIDEO_HEVC, mime.c_str()) ||
         !strcasecmp(MEDIA_MIMETYPE_VIDEO_AV1, mime.c_str()) ||
-        !strcasecmp(MEDIA_MIMETYPE_VIDEO_AVC, mime.c_str()) ||
-        !strcasecmp(MEDIA_MIMETYPE_VIDEO_H263, mime.c_str()) ||
-        !strcasecmp(MEDIA_MIMETYPE_VIDEO_MPEG4, mime.c_str())
+        !strcasecmp(MEDIA_MIMETYPE_VIDEO_AVC, mime.c_str())
     );
 
     if (isVideoCodec && pixels <= 2073600 && frameRate > 0 && frameRate <= 30) {
@@ -1598,7 +1597,9 @@ bool NuPlayer::Decoder::shouldEnableVsyncForVideo(
 void NuPlayer::Decoder::initializeVsyncCallbacks() {
     // Check property to enable VSync mode
     bool enableVsync = property_get_bool("debug.nuplayer.vsync_mode", true);
-    if (!enableVsync) {
+    constexpr int32_t kAndroidApi202604 = 202604;
+    int32_t vendorVersion = ::android::base::GetIntProperty<int32_t>("ro.vendor.api_level", -1);
+    if (!enableVsync || (vendorVersion < kAndroidApi202604)) {
         return;
     }
     // Create DisplayEventReceiver for VSync events
@@ -1648,8 +1649,13 @@ void NuPlayer::Decoder::teardownVsyncCallbacks() {
 void NuPlayer::Decoder::vsyncThreadLoop() {
     ALOGV("NuPlayerDecoder: VSync thread loop started");
 
+    // Use pollOnce (not pollAll): pollOnce returns after each epoll_wait so the
+    // loop re-checks mVsyncModeEnabled every iteration. pollAll() re-loops while
+    // a callback fires, which can swallow teardown's wake() and block join().
+    // wake() uses a latched eventfd, so the indefinite (-1) wait is always
+    // interrupted at teardown without needing a poll timeout.
     while (mVsyncModeEnabled.load(std::memory_order_acquire)) {
-        int result = mVsyncLooper->pollAll(-1);
+        int result = mVsyncLooper->pollOnce(-1);
 
         if (result == Looper::POLL_ERROR) {
             ALOGE("NuPlayerDecoder: VSync looper poll error");
