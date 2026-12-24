@@ -1614,9 +1614,7 @@ status_t AudioPolicyManager::getOutputForAttrInt(
     }
     if (usePrimaryOutputFromPolicyMixes) {
         sp<DeviceDescriptor> policyMixDevice =
-                mAvailableOutputDevices.getDevice(primaryMix->mDeviceType,
-                                                  primaryMix->mDeviceAddress,
-                                                  AUDIO_FORMAT_DEFAULT);
+                mPolicyMixes.getOutputDeviceForMix(primaryMix.get(), mAvailableOutputDevices);
         sp<SwAudioOutputDescriptor> policyDesc = primaryMix->getOutput();
         bool tryDirectForFlags = policyDesc == nullptr ||
                 (policyDesc->mFlags & AUDIO_OUTPUT_FLAG_DIRECT) ||
@@ -5629,9 +5627,54 @@ audio_direct_mode_t AudioPolicyManager::getDirectPlaybackSupport(const audio_att
     }
     flags = (audio_output_flags_t)((flags & relevantFlags) | AUDIO_OUTPUT_FLAG_DIRECT);
 
-    DeviceVector engineOutputDevices = mEngine->getOutputDevicesForAttributes(
-            *attr, enforceUid(uid));
-    if (std::any_of(engineOutputDevices.begin(), engineOutputDevices.end(),
+    DeviceVector targetOutputDevices;
+    sp<AudioPolicyMix> primaryMix;
+    const audio_config_base_t clientConfig = {
+        .sample_rate = config->sample_rate,
+        .channel_mask = config->channel_mask,
+        .format = config->format,
+    };
+    bool usePrimaryOutputFromPolicyMixes = false;
+    std::vector<sp<AudioPolicyMix>> secondaryMixes;
+    status_t status = mPolicyMixes.getOutputForAttr(*attr, clientConfig, enforceUid(uid),
+            AUDIO_SESSION_NONE, flags, mAvailableOutputDevices, nullptr /*requestedDevice*/,
+            primaryMix, &secondaryMixes, usePrimaryOutputFromPolicyMixes);
+    if (status != OK) {
+        return AUDIO_DIRECT_NOT_SUPPORTED;
+    }
+
+    // Secondary (playback capture) mixes are fed linear PCM only, so a compressed
+    // direct stream cannot be duplicated to them at all.
+    if (!secondaryMixes.empty() && !audio_is_linear_pcm(config->format)) {
+        return AUDIO_DIRECT_NOT_SUPPORTED;
+    }
+
+    // Offloaded output (including PCM offload) cannot be captured by a secondary mix
+    // unless the flag allows it. This withholds only the offload capabilities:
+    // plain direct playback on a non-offload profile remains available.
+    const bool offloadBlockedByMixes = !secondaryMixes.empty() &&
+            !com::android::media::audioserver::capture_offloaded_audio();
+
+    // Unlike 'getDevicesForAttributesInternal', an opened mix output is not required here:
+    // this is a capability query, and a registered mix is the routing target regardless of
+    // whether its output has been opened yet.
+    sp<DeviceDescriptor> mixDevice;
+    if (usePrimaryOutputFromPolicyMixes) {
+        mixDevice = mPolicyMixes.getOutputDeviceForMix(primaryMix.get(), mAvailableOutputDevices);
+    }
+
+    if (mixDevice != nullptr) {
+        targetOutputDevices.add(mixDevice);
+    } else if (attr->usage == AUDIO_USAGE_VIRTUAL_SOURCE) {
+        // Virtual sources must always be dynamically routed, see 'getOutputForAttrInt'.
+        return AUDIO_DIRECT_NOT_SUPPORTED;
+    } else {
+        // Fall back to the engine when the mix device is not available, as playback would,
+        // instead of reporting less than what 'getOutputForAttrInt' would open.
+        targetOutputDevices = mEngine->getOutputDevicesForAttributes(*attr, enforceUid(uid));
+    }
+
+    if (std::any_of(targetOutputDevices.begin(), targetOutputDevices.end(),
             [this, attr, uid](sp<DeviceDescriptor> device) {
                     return getPreferredMixerAttributesInfo(
                             device->getId(),
@@ -5643,10 +5686,10 @@ audio_direct_mode_t AudioPolicyManager::getDirectPlaybackSupport(const audio_att
         return AUDIO_DIRECT_NOT_SUPPORTED;
     }
     for (const auto& hwModule : mHwModules) {
-        DeviceVector outputDevices = engineOutputDevices;
+        DeviceVector outputDevices = targetOutputDevices;
         // the MSD module checks for different conditions and output devices
         if (strcmp(hwModule->getName(), AUDIO_HARDWARE_MODULE_ID_MSD) == 0) {
-            if (!msdHasPatchesToAllDevices(engineOutputDevices.toTypeAddrVector())) {
+            if (!msdHasPatchesToAllDevices(targetOutputDevices.toTypeAddrVector())) {
                 continue;
             }
             outputDevices = getMsdAudioOutDevices();
@@ -5665,6 +5708,9 @@ audio_direct_mode_t AudioPolicyManager::getDirectPlaybackSupport(const audio_att
             }
             if (offloadPossible && ((curProfile->getFlags() & AUDIO_OUTPUT_FLAG_COMPRESS_OFFLOAD)
                         != AUDIO_OUTPUT_FLAG_NONE)) {
+                if (offloadBlockedByMixes) {
+                    continue;
+                }
                 if ((directMode & AUDIO_DIRECT_OFFLOAD_GAPLESS_SUPPORTED)
                         != AUDIO_DIRECT_NOT_SUPPORTED) {
                     // Already reports offload gapless supported. No need to report offload support.
@@ -10282,15 +10328,23 @@ status_t AudioPolicyManager::getDevicesForAttributesInternal(
         return status;
     }
 
-    if (policyMix != nullptr && policyMix->getOutput() != nullptr &&
-            // For volume control, skip LOOPBACK mixes which use AUDIO_DEVICE_OUT_REMOTE_SUBMIX
-            // as they are unaffected by device/stream volume
-            // (per SwAudioOutputDescriptor::isFixedVolume()).
-            (!forVolume || policyMix->mDeviceType != AUDIO_DEVICE_OUT_REMOTE_SUBMIX)
-            ) {
-        sp<DeviceDescriptor> deviceDesc = mAvailableOutputDevices.getDevice(
-                policyMix->mDeviceType, policyMix->mDeviceAddress, AUDIO_FORMAT_DEFAULT);
-        devices.add(deviceDesc);
+    sp<DeviceDescriptor> mixDevice;
+    if (policyMix != nullptr && policyMix->getOutput() != nullptr) {
+        mixDevice = mPolicyMixes.getOutputDeviceForMix(policyMix.get(), mAvailableOutputDevices);
+        if (mixDevice == nullptr) {
+            ALOGE("%s: mix device (0x%x, addr=%s) is not available", __func__,
+                  policyMix->mDeviceType, policyMix->mDeviceAddress.c_str());
+        } else if (forVolume && mixDevice->type() == AUDIO_DEVICE_OUT_REMOTE_SUBMIX) {
+            // For volume control, skip LOOPBACK mixes which resolve to
+            // AUDIO_DEVICE_OUT_REMOTE_SUBMIX as they are unaffected by device/stream volume
+            // (per SwAudioOutputDescriptor::isFixedVolume()). The resolved type is used
+            // because MIX_TYPE_RECORDERS mixes store an input device type.
+            mixDevice.clear();
+        }
+    }
+
+    if (mixDevice != nullptr) {
+        devices.add(mixDevice);
     } else {
         // The default Engine::getOutputDevicesForAttributes() uses findPreferredDevice()
         // which selects setPreferredDevice if active.  This means forVolume call

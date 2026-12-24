@@ -4091,7 +4091,7 @@ TEST_F(AudioPolicyManagerCarTest, GetOutputForAttrForMMapWithPolicyMatched) {
 
 }
 
-class AudioPolicyManagerTVTest : public AudioPolicyManagerTestWithConfigurationFile {
+class AudioPolicyManagerTVTest : public AudioPolicyManagerTestDynamicPolicy {
 protected:
     std::string getConfigFile() override { return sTvConfig; }
     void testHDMIPortSelection(audio_output_flags_t flags, const char* expectedMixPortName);
@@ -4154,6 +4154,314 @@ TEST_F(AudioPolicyManagerTVTest, MatchOutputDirectMMapNoIrq) {
     testHDMIPortSelection(static_cast<audio_output_flags_t>(
                     AUDIO_OUTPUT_FLAG_DIRECT|AUDIO_OUTPUT_FLAG_MMAP_NOIRQ),
             "low latency");
+}
+
+TEST_F(AudioPolicyManagerTVTest, DirectSupportOnSpeaker) {
+    const uid_t testUid = 1234;
+    const audio_attributes_t attr = {
+        AUDIO_CONTENT_TYPE_MUSIC, AUDIO_USAGE_MEDIA,
+        AUDIO_SOURCE_DEFAULT, AUDIO_FLAG_NONE, ""};
+
+    audio_config_t ac3Config = AUDIO_CONFIG_INITIALIZER;
+    ac3Config.format = AUDIO_FORMAT_AC3;
+    ac3Config.sample_rate = k48000SamplingRate;
+    ac3Config.channel_mask = AUDIO_CHANNEL_OUT_STEREO;
+
+    audio_config_t eac3Config = ac3Config;
+    eac3Config.format = AUDIO_FORMAT_E_AC3;
+
+    // AC3 direct playback is supported by the speaker built-in decoder.
+    EXPECT_EQ(AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &ac3Config));
+
+    // E-AC3 is not supported by the speaker.
+    EXPECT_EQ(AUDIO_DIRECT_NOT_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &eac3Config));
+}
+
+TEST_F(AudioPolicyManagerTVTest, DirectSupportFromPolicyMix) {
+    const uid_t testUid = 1234;
+    const audio_attributes_t attr = {
+        AUDIO_CONTENT_TYPE_MUSIC, AUDIO_USAGE_MEDIA,
+        AUDIO_SOURCE_DEFAULT, AUDIO_FLAG_NONE, ""};
+
+    audio_config_t ac3Config = AUDIO_CONFIG_INITIALIZER;
+    ac3Config.format = AUDIO_FORMAT_AC3;
+    ac3Config.sample_rate = k48000SamplingRate;
+    ac3Config.channel_mask = AUDIO_CHANNEL_OUT_STEREO;
+
+    audio_config_t eac3Config = ac3Config;
+    eac3Config.format = AUDIO_FORMAT_E_AC3;
+
+    std::vector<AudioMixMatchCriterion> mixMatchCriteria = {
+        createUsageCriterion(AUDIO_USAGE_MEDIA)};
+    audio_config_base_t inputConfig = {
+        .sample_rate = k48000SamplingRate,
+        .channel_mask = AUDIO_CHANNEL_IN_STEREO,
+        .format = AUDIO_FORMAT_E_AC3
+    };
+    ASSERT_NO_FATAL_FAILURE(addPolicyMixAndStartInputForLoopback(
+            MIX_TYPE_PLAYERS, MIX_ROUTE_FLAG_LOOP_BACK,
+            AUDIO_DEVICE_OUT_REMOTE_SUBMIX, mMixAddress, eac3Config,
+            mixMatchCriteria, AUDIO_SESSION_NONE, inputConfig, AUDIO_INPUT_FLAG_DIRECT));
+
+    // Dynamic policy mix matches: E-AC3 direct bitstream playback is supported on the mix device.
+    EXPECT_EQ(AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &eac3Config));
+
+    // The dynamic mix device replaces the speaker for matching attributes.
+    // Since the mix device only supports E-AC3, AC3 is no longer supported.
+    EXPECT_EQ(AUDIO_DIRECT_NOT_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &ac3Config));
+}
+
+TEST_F(AudioPolicyManagerTVTest, DirectSupportFallsBackToEngine) {
+    const uid_t testUid = 1234;
+    const audio_attributes_t commAttr = {
+        AUDIO_CONTENT_TYPE_SPEECH, AUDIO_USAGE_VOICE_COMMUNICATION,
+        AUDIO_SOURCE_DEFAULT, AUDIO_FLAG_NONE, ""};
+
+    audio_config_t ac3Config = AUDIO_CONFIG_INITIALIZER;
+    ac3Config.format = AUDIO_FORMAT_AC3;
+    ac3Config.sample_rate = k48000SamplingRate;
+    ac3Config.channel_mask = AUDIO_CHANNEL_OUT_STEREO;
+
+    audio_config_t eac3Config = ac3Config;
+    eac3Config.format = AUDIO_FORMAT_E_AC3;
+
+    std::vector<AudioMixMatchCriterion> mixMatchCriteria = {
+        createUsageCriterion(AUDIO_USAGE_MEDIA)};
+    audio_config_base_t inputConfig = {
+        .sample_rate = k48000SamplingRate,
+        .channel_mask = AUDIO_CHANNEL_IN_STEREO,
+        .format = AUDIO_FORMAT_E_AC3
+    };
+    ASSERT_NO_FATAL_FAILURE(addPolicyMixAndStartInputForLoopback(
+            MIX_TYPE_PLAYERS, MIX_ROUTE_FLAG_LOOP_BACK,
+            AUDIO_DEVICE_OUT_REMOTE_SUBMIX, mMixAddress, eac3Config,
+            mixMatchCriteria, AUDIO_SESSION_NONE, inputConfig, AUDIO_INPUT_FLAG_DIRECT));
+
+    // Non-matching usage does not match the mix; falls back to engine (Speaker),
+    // where AC3 is supported.
+    EXPECT_EQ(AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&commAttr, testUid, &ac3Config));
+}
+
+TEST_F(AudioPolicyManagerTVTest, DirectSupportAfterMixRemoved) {
+    const uid_t testUid = 1234;
+    const audio_attributes_t attr = {
+        AUDIO_CONTENT_TYPE_MUSIC, AUDIO_USAGE_MEDIA,
+        AUDIO_SOURCE_DEFAULT, AUDIO_FLAG_NONE, ""};
+
+    audio_config_t ac3Config = AUDIO_CONFIG_INITIALIZER;
+    ac3Config.format = AUDIO_FORMAT_AC3;
+    ac3Config.sample_rate = k48000SamplingRate;
+    ac3Config.channel_mask = AUDIO_CHANNEL_OUT_STEREO;
+
+    audio_config_t eac3Config = ac3Config;
+    eac3Config.format = AUDIO_FORMAT_E_AC3;
+
+    std::vector<AudioMixMatchCriterion> mixMatchCriteria = {
+        createUsageCriterion(AUDIO_USAGE_MEDIA)};
+    audio_config_base_t inputConfig = {
+        .sample_rate = k48000SamplingRate,
+        .channel_mask = AUDIO_CHANNEL_IN_STEREO,
+        .format = AUDIO_FORMAT_E_AC3
+    };
+    ASSERT_NO_FATAL_FAILURE(addPolicyMixAndStartInputForLoopback(
+            MIX_TYPE_PLAYERS, MIX_ROUTE_FLAG_LOOP_BACK,
+            AUDIO_DEVICE_OUT_REMOTE_SUBMIX, mMixAddress, eac3Config,
+            mixMatchCriteria, AUDIO_SESSION_NONE, inputConfig, AUDIO_INPUT_FLAG_DIRECT));
+
+    EXPECT_EQ(AUDIO_DIRECT_NOT_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &ac3Config));
+
+    clearPolicyMix();
+
+    // After mix removal, queries route back to Speaker, where AC3 is supported.
+    EXPECT_EQ(AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &ac3Config));
+    EXPECT_EQ(AUDIO_DIRECT_NOT_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &eac3Config));
+}
+
+TEST_F(AudioPolicyManagerTVTest, DirectSupportForRecorderMix) {
+    const uid_t testUid = 1234;
+    audio_attributes_t virtualSourceAttr = {
+        AUDIO_CONTENT_TYPE_UNKNOWN, AUDIO_USAGE_VIRTUAL_SOURCE,
+        AUDIO_SOURCE_DEFAULT, AUDIO_FLAG_NONE, ""};
+    std::string tags = "addr=" + mMixAddress;
+    strncpy(virtualSourceAttr.tags, tags.c_str(), AUDIO_ATTRIBUTES_TAGS_MAX_SIZE - 1);
+
+    audio_config_t eac3Config = AUDIO_CONFIG_INITIALIZER;
+    eac3Config.format = AUDIO_FORMAT_E_AC3;
+    eac3Config.sample_rate = k48000SamplingRate;
+    eac3Config.channel_mask = AUDIO_CHANNEL_OUT_STEREO;
+
+    // In registerPolicyMixes, MIX_TYPE_RECORDERS sets mDeviceType to
+    // AUDIO_DEVICE_IN_REMOTE_SUBMIX, exercising the input-to-output submix
+    // device translation in getOutputDeviceForMix.
+    std::vector<AudioMixMatchCriterion> virtualSourceCriteria = {
+        createUsageCriterion(AUDIO_USAGE_VIRTUAL_SOURCE)};
+    AudioMix recorderLoopbackMix(virtualSourceCriteria, MIX_TYPE_RECORDERS,
+                                 eac3Config, MIX_ROUTE_FLAG_LOOP_BACK,
+                                 String8(mMixAddress.c_str()), 0);
+    recorderLoopbackMix.mToken = sp<BBinder>::make();
+    ASSERT_EQ(NO_ERROR, addPolicyMix(recorderLoopbackMix));
+
+    EXPECT_EQ(AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(
+                      &virtualSourceAttr, testUid, &eac3Config));
+}
+
+TEST_F(AudioPolicyManagerTVTest, DirectSupportFallsBackWhenMixDeviceUnavailable) {
+    const uid_t testUid = 1234;
+    const audio_attributes_t attr = {
+        AUDIO_CONTENT_TYPE_MUSIC, AUDIO_USAGE_MEDIA,
+        AUDIO_SOURCE_DEFAULT, AUDIO_FLAG_NONE, ""};
+
+    audio_config_t ac3Config = AUDIO_CONFIG_INITIALIZER;
+    ac3Config.format = AUDIO_FORMAT_AC3;
+    ac3Config.sample_rate = k48000SamplingRate;
+    ac3Config.channel_mask = AUDIO_CHANNEL_OUT_STEREO;
+
+    audio_config_t eac3Config = ac3Config;
+    eac3Config.format = AUDIO_FORMAT_E_AC3;
+
+    // Register the mix without starting the loopback input: for MIX_TYPE_PLAYERS only
+    // AUDIO_DEVICE_IN_REMOTE_SUBMIX is made available, so the mix output device cannot
+    // be resolved.
+    std::vector<AudioMixMatchCriterion> mixMatchCriteria = {
+        createUsageCriterion(AUDIO_USAGE_MEDIA)};
+    ASSERT_EQ(NO_ERROR,
+              addPolicyMix(MIX_TYPE_PLAYERS, MIX_ROUTE_FLAG_LOOP_BACK,
+                           AUDIO_DEVICE_OUT_REMOTE_SUBMIX, mMixAddress, eac3Config,
+                           mixMatchCriteria));
+
+    // Playback would fall back to the engine selection, so the query must do the same
+    // and report the Speaker capabilities rather than nothing.
+    EXPECT_EQ(AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &ac3Config));
+    EXPECT_EQ(AUDIO_DIRECT_NOT_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &eac3Config));
+}
+
+TEST_F(AudioPolicyManagerTVTest, DirectSupportRejectsUnroutedVirtualSource) {
+    const uid_t testUid = 1234;
+    audio_attributes_t virtualSourceAttr = {
+        AUDIO_CONTENT_TYPE_UNKNOWN, AUDIO_USAGE_VIRTUAL_SOURCE,
+        AUDIO_SOURCE_DEFAULT, AUDIO_FLAG_NONE, ""};
+    std::string tags = "addr=" + mMixAddress;
+    strncpy(virtualSourceAttr.tags, tags.c_str(), AUDIO_ATTRIBUTES_TAGS_MAX_SIZE - 1);
+
+    audio_config_t ac3Config = AUDIO_CONFIG_INITIALIZER;
+    ac3Config.format = AUDIO_FORMAT_AC3;
+    ac3Config.sample_rate = k48000SamplingRate;
+    ac3Config.channel_mask = AUDIO_CHANNEL_OUT_STEREO;
+
+    // No mix is registered: a virtual source cannot be routed to the Speaker, even though
+    // the Speaker supports AC3 direct playback.
+    EXPECT_EQ(AUDIO_DIRECT_NOT_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&virtualSourceAttr, testUid, &ac3Config));
+}
+
+TEST_F(AudioPolicyManagerTVTest, SecondaryMixRejectsCompressed) {
+    const uid_t testUid = 1234;
+    const audio_attributes_t attr = {
+        AUDIO_CONTENT_TYPE_MUSIC, AUDIO_USAGE_MEDIA,
+        AUDIO_SOURCE_DEFAULT, AUDIO_FLAG_NONE, ""};
+
+    audio_config_t ac3Config = AUDIO_CONFIG_INITIALIZER;
+    ac3Config.format = AUDIO_FORMAT_AC3;
+    ac3Config.sample_rate = k48000SamplingRate;
+    ac3Config.channel_mask = AUDIO_CHANNEL_OUT_STEREO;
+
+    audio_config_t eac3Config = ac3Config;
+    eac3Config.format = AUDIO_FORMAT_E_AC3;
+
+    // Baseline: AC3 direct bitstream is supported on Speaker.
+    EXPECT_EQ(AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &ac3Config));
+
+    // Register a secondary mix (LOOP_BACK_AND_RENDER).
+    std::vector<AudioMixMatchCriterion> mixMatchCriteria = {
+        createUsageCriterion(AUDIO_USAGE_MEDIA)};
+    AudioMix secondaryMix(mixMatchCriteria, MIX_TYPE_PLAYERS, eac3Config,
+                          MIX_ROUTE_FLAG_LOOP_BACK_AND_RENDER, String8(mMixAddress.c_str()), 0);
+    secondaryMix.mToken = sp<BBinder>::make();
+    ASSERT_EQ(NO_ERROR, addPolicyMix(secondaryMix));
+
+    // Secondary mixes cannot capture non-linear PCM, so direct playback is rejected.
+    EXPECT_EQ(AUDIO_DIRECT_NOT_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &ac3Config));
+}
+
+TEST_F_WITH_FLAGS(
+        AudioPolicyManagerTVTest, SecondaryMixWithholdsOffload,
+        REQUIRES_FLAGS_DISABLED(
+                ACONFIG_FLAG(com::android::media::audioserver, capture_offloaded_audio))
+) {
+    const uid_t testUid = 1234;
+    const audio_attributes_t attr = {
+        AUDIO_CONTENT_TYPE_MUSIC, AUDIO_USAGE_MEDIA,
+        AUDIO_SOURCE_DEFAULT, AUDIO_FLAG_NONE, ""};
+
+    audio_config_t pcmConfig = AUDIO_CONFIG_INITIALIZER;
+    pcmConfig.format = AUDIO_FORMAT_PCM_16_BIT;
+    pcmConfig.sample_rate = k48000SamplingRate;
+    pcmConfig.channel_mask = AUDIO_CHANNEL_OUT_STEREO;
+
+    // Baseline: PCM-16 has both offload and direct bitstream supported on Speaker.
+    EXPECT_EQ(AUDIO_DIRECT_OFFLOAD_SUPPORTED | AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &pcmConfig));
+
+    // Register a secondary mix (LOOP_BACK_AND_RENDER).
+    std::vector<AudioMixMatchCriterion> mixMatchCriteria = {
+        createUsageCriterion(AUDIO_USAGE_MEDIA)};
+    audio_config_t mixConfig = pcmConfig;
+    AudioMix secondaryMix(mixMatchCriteria, MIX_TYPE_PLAYERS, mixConfig,
+                          MIX_ROUTE_FLAG_LOOP_BACK_AND_RENDER, String8(mMixAddress.c_str()), 0);
+    secondaryMix.mToken = sp<BBinder>::make();
+    ASSERT_EQ(NO_ERROR, addPolicyMix(secondaryMix));
+
+    // The secondary mix cannot capture offloaded audio, so the offload capability is
+    // withheld. Direct playback on the non-offload profile is still reported.
+    EXPECT_EQ(AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &pcmConfig));
+}
+
+TEST_F_WITH_FLAGS(
+        AudioPolicyManagerTVTest, SecondaryMixKeepsOffloadWhenCaptureAllowed,
+        REQUIRES_FLAGS_ENABLED(
+                ACONFIG_FLAG(com::android::media::audioserver, capture_offloaded_audio))
+) {
+    const uid_t testUid = 1234;
+    const audio_attributes_t attr = {
+        AUDIO_CONTENT_TYPE_MUSIC, AUDIO_USAGE_MEDIA,
+        AUDIO_SOURCE_DEFAULT, AUDIO_FLAG_NONE, ""};
+
+    audio_config_t pcmConfig = AUDIO_CONFIG_INITIALIZER;
+    pcmConfig.format = AUDIO_FORMAT_PCM_16_BIT;
+    pcmConfig.sample_rate = k48000SamplingRate;
+    pcmConfig.channel_mask = AUDIO_CHANNEL_OUT_STEREO;
+
+    // Baseline: PCM-16 has both offload and direct bitstream supported on Speaker.
+    EXPECT_EQ(AUDIO_DIRECT_OFFLOAD_SUPPORTED | AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &pcmConfig));
+
+    // Register a secondary mix (LOOP_BACK_AND_RENDER).
+    std::vector<AudioMixMatchCriterion> mixMatchCriteria = {
+        createUsageCriterion(AUDIO_USAGE_MEDIA)};
+    audio_config_t mixConfig = pcmConfig;
+    AudioMix secondaryMix(mixMatchCriteria, MIX_TYPE_PLAYERS, mixConfig,
+                          MIX_ROUTE_FLAG_LOOP_BACK_AND_RENDER, String8(mMixAddress.c_str()), 0);
+    secondaryMix.mToken = sp<BBinder>::make();
+    ASSERT_EQ(NO_ERROR, addPolicyMix(secondaryMix));
+
+    // When capture_offloaded_audio is enabled, offloaded audio can be captured by
+    // secondary mixes, so both offload and direct bitstream remain supported.
+    EXPECT_EQ(AUDIO_DIRECT_OFFLOAD_SUPPORTED | AUDIO_DIRECT_BITSTREAM_SUPPORTED,
+              mManager->getDirectPlaybackSupport(&attr, testUid, &pcmConfig));
 }
 
 class AudioPolicyManagerPhoneTest : public AudioPolicyManagerTestWithConfigurationFile {

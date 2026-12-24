@@ -142,6 +142,9 @@ public:
     status_t removeUserIdDeviceAffinities(int userId);
     status_t getDevicesForUserId(int userId, AudioDeviceTypeAddrVector& devices) const;
 
+    sp<DeviceDescriptor> getOutputDeviceForMix(const AudioMix* mix,
+                            const DeviceVector& availableOutputDevices) const;
+
     void dump(String8 *dst) const;
 
 private:
@@ -155,9 +158,6 @@ private:
                             const sp<DeviceDescriptor>& requestedDevice,
                             const sp<DeviceDescriptor>& mixDevice,
                             const uid_t uid);
-
-    sp<DeviceDescriptor> getOutputDeviceForMix(const AudioMix* mix,
-                            const DeviceVector& availableOutputDevices);
 };
 
 std::optional<std::string> extractAddressFromAudioAttributes(const audio_attributes_t& attr);

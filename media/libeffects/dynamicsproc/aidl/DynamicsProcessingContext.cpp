@@ -21,6 +21,7 @@
 
 #include <audio_utils/power.h>
 #include <sys/param.h>
+#include <algorithm>
 #include <functional>
 #include <unordered_set>
 
@@ -407,6 +408,13 @@ bool DynamicsProcessingContext::validateBandConfig(const std::vector<T>& bands, 
         }
         if (freqs.find(band.band) != freqs.end()) {
             LOG(ERROR) << __func__ << " " << band.toString() << " found duplicate";
+            return false;
+        }
+        static constexpr float kMaxCutoffFrequencyHz = 24000.0f;
+        if (!std::isfinite(band.cutoffFrequencyHz) || band.cutoffFrequencyHz < 0 ||
+            band.cutoffFrequencyHz >
+                    std::max(kMaxCutoffFrequencyHz, (float)mCommon.input.base.sampleRate / 2)) {
+            LOG(ERROR) << __func__ << " " << band.toString() << " invalid cutoffFrequencyHz";
             return false;
         }
         freqs[band.band] = band.cutoffFrequencyHz;

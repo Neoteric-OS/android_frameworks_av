@@ -393,8 +393,8 @@ status_t AudioPolicyMixCollection::getOutputForAttr(
     return NO_ERROR;
 }
 
-sp<DeviceDescriptor> AudioPolicyMixCollection::getOutputDeviceForMix(const AudioMix* mix,
-                                                    const DeviceVector& availableOutputDevices) {
+sp<DeviceDescriptor> AudioPolicyMixCollection::getOutputDeviceForMix(
+        const AudioMix* mix, const DeviceVector& availableOutputDevices) const {
     ALOGV("%s: device (0x%x, addr=%s) forced by mix", __func__, mix->mDeviceType,
         mix->mDeviceAddress.c_str());
 
