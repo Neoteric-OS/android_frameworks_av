@@ -35,3 +35,8 @@ __attribute__((weak)) int32_t getTorchStrengthLevelExt() {
 __attribute__((weak)) void setTorchStrengthLevelExt(__unused int32_t torchStrength, __unused bool enabled) {
     // Nothing
 }
+
+__attribute__((weak)) std::string remapCameraIdExt(
+        const std::string& cameraId, __unused const std::string& clientPackageName) {
+    return cameraId;
+}

@@ -84,6 +84,7 @@
 #include "CameraService.h"
 #include "api1/Camera2Client.h"
 #include "api2/CameraDeviceClient.h"
+#include "common/CameraProviderExtension.h"
 #include "utils/CameraServiceProxyWrapper.h"
 #include "utils/CameraTraces.h"
 #include "utils/SessionConfigurationUtils.h"
@@ -954,10 +955,17 @@ Status CameraService::isSessionConfigurationWithParametersSupported(
                 cameraId.c_str());
     }
 
+    const std::string clientPackageName =
+            clientAttribution.packageName.value_or(kUnknownPackageName);
+    std::string targetCameraId = remapCameraIdExt(cameraId, clientPackageName);
+    if (targetCameraId != cameraId && getCameraState(targetCameraId) == nullptr) {
+        targetCameraId = cameraId;
+    }
+
     bool overrideForPerfClass = SessionConfigurationUtils::targetPerfClassPrimaryCamera(
                                         mPerfClassPrimaryCameraIds, cameraId, targetSdkVersion);
 
-    auto ret = isSessionConfigurationWithParametersSupportedUnsafe(cameraId,
+    auto ret = isSessionConfigurationWithParametersSupportedUnsafe(targetCameraId,
             sessionConfiguration, overrideForPerfClass, supported);
     if (flags::analytics_24q3()) {
         mCameraServiceProxyWrapper->logFeatureCombinationQuery(cameraId,
@@ -1409,8 +1417,24 @@ Status CameraService::getCameraCharacteristics(const std::string& unresolvedCame
     bool overrideForPerfClass =
             SessionConfigurationUtils::targetPerfClassPrimaryCamera(mPerfClassPrimaryCameraIds,
                     cameraId, targetSdkVersion);
+
+    const std::string clientPackageName =
+            clientAttribution.packageName.value_or(kUnknownPackageName);
+    std::string targetCameraId = remapCameraIdExt(cameraId, clientPackageName);
+    if (targetCameraId != cameraId) {
+        ALOGI("%s: 3rd APP camera %s: use full characteristics of camera %s for %s",
+                __FUNCTION__, cameraId.c_str(), targetCameraId.c_str(),
+                clientPackageName.c_str());
+    }
+
     status_t res = mCameraProviderManager->getCameraCharacteristics(
-            cameraId, overrideForPerfClass, cameraInfo, compatInfo);
+            targetCameraId, overrideForPerfClass, cameraInfo, compatInfo);
+    if (res != OK && targetCameraId != cameraId) {
+        ALOGE("%s: cannot get characteristics of camera %s, fall back to camera %s",
+                __FUNCTION__, targetCameraId.c_str(), cameraId.c_str());
+        res = mCameraProviderManager->getCameraCharacteristics(
+                cameraId, overrideForPerfClass, cameraInfo, compatInfo);
+    }
     if (res != OK) {
         if (res == NAME_NOT_FOUND) {
             return STATUS_ERROR_FMT(ERROR_ILLEGAL_ARGUMENT, "Unable to retrieve camera "
@@ -2580,7 +2604,7 @@ void CameraService::logConnectionAttempt(int clientPid, const std::string& clien
 }
 
 template <class CALLBACK, class CLIENT>
-Status CameraService::connectHelper(const sp<CALLBACK>& cameraCb, const std::string& cameraId,
+Status CameraService::connectHelper(const sp<CALLBACK>& cameraCb, const std::string& inputCameraId,
                                     int api1CameraId,
                                     const AttributionSourceState& clientAttribution,
                                     bool systemNativeClient, apiLevel effectiveApiLevel,
@@ -2600,6 +2624,22 @@ Status CameraService::connectHelper(const sp<CALLBACK>& cameraCb, const std::str
 
     const std::string clientPackageName =
             clientAttribution.packageName.value_or(kUnknownPackageName);
+
+    std::string cameraId = inputCameraId;
+    if (!shimUpdateOnly) {
+        std::string remappedCameraId = remapCameraIdExt(inputCameraId, clientPackageName);
+        if (remappedCameraId != inputCameraId) {
+            if (getCameraState(remappedCameraId) != nullptr) {
+                ALOGI("%s: REMAP MATCHED: App '%s' Camera %s -> %s",
+                        __FUNCTION__, clientPackageName.c_str(),
+                        inputCameraId.c_str(), remappedCameraId.c_str());
+                cameraId = std::move(remappedCameraId);
+            } else {
+                ALOGW("%s: Remapped camera %s not available, falling back to %s",
+                        __FUNCTION__, remappedCameraId.c_str(), inputCameraId.c_str());
+            }
+        }
+    }
 
     sCurrPackageName = clientPackageName.c_str();
 

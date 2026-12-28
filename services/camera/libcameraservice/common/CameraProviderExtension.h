@@ -14,10 +14,15 @@
  * limitations under the License.
  */
 
+#pragma once
+
 #include <stdint.h>
+#include <string>
 
 extern bool supportsTorchStrengthControlExt();
 extern int32_t getTorchDefaultStrengthLevelExt();
 extern int32_t getTorchMaxStrengthLevelExt();
 extern int32_t getTorchStrengthLevelExt();
 extern void setTorchStrengthLevelExt(int32_t torchStrength, bool enabled);
+extern std::string remapCameraIdExt(const std::string& cameraId,
+                                    const std::string& clientPackageName);
