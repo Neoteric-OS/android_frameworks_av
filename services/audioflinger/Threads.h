@@ -1129,6 +1129,7 @@ public:
     status_t setAppVolume(const String8& packageName, const float value) final;
     status_t setAppMute(const String8& packageName, const bool muted) final;
     void listAppVolumes(std::set<media::AppVolume> &container) final;
+    status_t resetAppVolumes() final;
 
 protected:
     // Code snippets that were lifted up out of threadLoop()

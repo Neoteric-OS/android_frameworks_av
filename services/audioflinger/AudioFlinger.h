@@ -469,6 +469,7 @@ public:
     status_t setAppVolume(const String8& packageName, const float value);
     status_t setAppMute(const String8& packageName, const bool value);
     status_t listAppVolumes(std::vector<media::AppVolume> *vols);
+    status_t resetAppVolumes();
 
 private:
     audioflinger::AppVolumeHelper mAppVolumeHelper;

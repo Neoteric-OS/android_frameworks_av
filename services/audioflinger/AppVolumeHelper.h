@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <vector>
@@ -44,18 +46,25 @@ public:
 
     status_t setVolume(const String8& packageName, float value,
             const std::map<audio_io_handle_t, sp<IAfPlaybackThread>>& threads) {
+        if (std::isnan(value)) return BAD_VALUE;
+        value = std::clamp(value, 0.0f, 1.0f);
         for (auto& [handle, thread] : threads) {
             if (thread) thread->setAppVolume(packageName, value);
         }
         auto it = mConfigs.find(packageName);
         if (it == mConfigs.end()) {
-            media::AppVolume vol;
-            vol.packageName = packageName;
-            vol.volume = value;
-            vol.muted = false;
-            mConfigs[packageName] = vol;
+            if (value != 1.0f) {
+                media::AppVolume vol;
+                vol.packageName = packageName;
+                vol.volume = value;
+                vol.muted = false;
+                mConfigs[packageName] = vol;
+            }
         } else {
             it->second.volume = value;
+            if (it->second.volume == 1.0f && !it->second.muted) {
+                mConfigs.erase(it);
+            }
         }
         return NO_ERROR;
     }
@@ -67,14 +76,28 @@ public:
         }
         auto it = mConfigs.find(packageName);
         if (it == mConfigs.end()) {
-            media::AppVolume vol;
-            vol.packageName = packageName;
-            vol.volume = 1.0f;
-            vol.muted = value;
-            mConfigs[packageName] = vol;
+            if (value) {
+                media::AppVolume vol;
+                vol.packageName = packageName;
+                vol.volume = 1.0f;
+                vol.muted = value;
+                mConfigs[packageName] = vol;
+            }
         } else {
             it->second.muted = value;
+            if (it->second.volume == 1.0f && !it->second.muted) {
+                mConfigs.erase(it);
+            }
         }
+        return NO_ERROR;
+    }
+
+    status_t resetVolumes(
+            const std::map<audio_io_handle_t, sp<IAfPlaybackThread>>& threads) {
+        for (auto& [handle, thread] : threads) {
+            if (thread) thread->resetAppVolumes();
+        }
+        mConfigs.clear();
         return NO_ERROR;
     }
 

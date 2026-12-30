@@ -534,6 +534,7 @@ public:
     virtual status_t setAppVolume(const String8& packageName, const float value) = 0;
     virtual status_t setAppMute(const String8& packageName, const bool muted) = 0;
     virtual void listAppVolumes(std::set<media::AppVolume> &container) = 0;
+    virtual status_t resetAppVolumes() = 0;
 
     // a very large number of suspend() will eventually wraparound, but unlikely
     virtual void suspend() = 0;

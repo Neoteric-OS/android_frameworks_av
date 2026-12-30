@@ -2058,6 +2058,12 @@ status_t AudioFlinger::setAppMute(const String8& packageName, const bool value)
     return mAppVolumeHelper.setMute(packageName, value, mPlaybackThreads);
 }
 
+status_t AudioFlinger::resetAppVolumes()
+{
+    audio_utils::lock_guard _l(mutex());
+    return mAppVolumeHelper.resetVolumes(mPlaybackThreads);
+}
+
 status_t AudioFlinger::setVoiceVolume(float value)
 {
     status_t ret = initCheck();

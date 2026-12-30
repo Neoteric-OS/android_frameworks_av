@@ -361,6 +361,10 @@ status_t AudioFlingerClientAdapter::listAppVolumes(std::vector<media::AppVolume>
     return OK;
 }
 
+status_t AudioFlingerClientAdapter::resetAppVolumes() {
+    return statusTFromBinderStatus(mDelegate->resetAppVolumes());
+}
+
 status_t AudioFlingerClientAdapter::setPortsVolume(
         const std::vector<audio_port_handle_t> &portIds, float volume, bool muted,
         audio_io_handle_t output) {
@@ -1050,6 +1054,10 @@ Status AudioFlingerServerAdapter::listAppVolumes(std::vector<media::AppVolumeDat
     *_aidl_return = VALUE_OR_RETURN_BINDER(convertContainer<std::vector<media::AppVolumeData>>(
             resultLegacy, media::legacy2aidl_AppVolume));
     return Status::ok();
+}
+
+Status AudioFlingerServerAdapter::resetAppVolumes() {
+    return Status::fromStatusT(mDelegate->resetAppVolumes());
 }
 
 Status AudioFlingerServerAdapter::setPortsVolume(

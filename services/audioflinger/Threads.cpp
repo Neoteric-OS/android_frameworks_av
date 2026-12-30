@@ -2962,26 +2962,55 @@ void PlaybackThread::listAppVolumes(std::set<media::AppVolume> &container)
 status_t PlaybackThread::setAppVolume(const String8& packageName, const float value)
 {
     audio_utils::lock_guard _l(mutex());
+    bool updated = false;
 
     for (const sp<IAfTrackBase>& track : mTracks) {
         if (packageName == track->getPackageName()) {
             track->setAppVolume(value);
+            updated = true;
         }
     }
 
+    if (updated) {
+        broadcast_l();
+    }
     return NO_ERROR;
 }
 
 status_t PlaybackThread::setAppMute(const String8& packageName, const bool value)
 {
     audio_utils::lock_guard _l(mutex());
+    bool updated = false;
 
     for (const sp<IAfTrackBase>& track : mTracks) {
         if (packageName == track->getPackageName()) {
             track->setAppMute(value);
+            updated = true;
         }
     }
 
+    if (updated) {
+        broadcast_l();
+    }
+    return NO_ERROR;
+}
+
+status_t PlaybackThread::resetAppVolumes()
+{
+    audio_utils::lock_guard _l(mutex());
+    bool updated = false;
+
+    for (const sp<IAfTrackBase>& track : mTracks) {
+        if (track->getAppVolume() != 1.0f || track->isAppMuted()) {
+            track->setAppVolume(1.0f);
+            track->setAppMute(false);
+            updated = true;
+        }
+    }
+
+    if (updated) {
+        broadcast_l();
+    }
     return NO_ERROR;
 }
 

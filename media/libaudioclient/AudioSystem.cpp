@@ -2969,6 +2969,13 @@ status_t AudioSystem::listAppVolumes(std::vector<media::AppVolume> *vols)
     return af->listAppVolumes(vols);
 }
 
+status_t AudioSystem::resetAppVolumes()
+{
+    const sp<IAudioFlinger>& af = AudioSystem::get_audio_flinger();
+    if (af == 0) return PERMISSION_DENIED;
+    return af->resetAppVolumes();
+}
+
 status_t AudioSystem::setVibratorInfos(
         const std::vector<media::AudioVibratorInfo>& vibratorInfos) {
     const sp<IAudioFlinger> af = get_audio_flinger();

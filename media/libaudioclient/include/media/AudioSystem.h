@@ -901,6 +901,7 @@ public:
     static status_t setAppVolume(const String8& packageName, const float value);
     static status_t setAppMute(const String8& packageName, const bool value);
     static status_t listAppVolumes(std::vector<media::AppVolume> *vols);
+    static status_t resetAppVolumes();
 
     class AudioFlingerClient: public media::BnAudioFlingerClient
     {

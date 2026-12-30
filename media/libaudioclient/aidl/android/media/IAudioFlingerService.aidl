@@ -104,6 +104,7 @@ interface IAudioFlingerService {
     void setAppVolume(@utf8InCpp String packageName, float value);
     void setAppMute(@utf8InCpp String packageName, boolean muted);
     AppVolumeData[] listAppVolumes();
+    void resetAppVolumes();
 
     /*
      * Set AudioTrack port ids volume attribute. This is the new way of controlling volume from
