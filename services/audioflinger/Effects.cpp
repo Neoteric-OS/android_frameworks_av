@@ -983,6 +983,32 @@ status_t EffectModule::configure_l()
         setInBuffer(mInBuffer);
         setOutBuffer(mOutBuffer);
 
+        // Sony's AIDL DAP matches music volume updates by output handle. Moving the
+        // mix chain reuses the effect, so rebind its pregain observer to this thread.
+        static constexpr effect_uuid_t kDapUuid = {
+                0x9d4921da, 0x8225, 0x4f29, 0xaefa, {0x39, 0x53, 0x7a, 0x04, 0xbc, 0xaa}};
+        if (mSessionId == AUDIO_SESSION_OUTPUT_MIX && isEffect(kDapUuid) &&
+                !EffectConfiguration::isHidl()) {
+            constexpr int32_t kDapParamIoHandle = 20;
+            const audio_io_handle_t io = callback->io();
+            alignas(effect_param_t) uint8_t buffer[sizeof(effect_param_t) +
+                    sizeof(kDapParamIoHandle) + sizeof(io)] = {};
+            auto* param = reinterpret_cast<effect_param_t*>(buffer);
+            param->psize = sizeof(kDapParamIoHandle);
+            param->vsize = sizeof(io);
+            EffectParamWriter writer(*param);
+            writer.writeToParameter(&kDapParamIoHandle);
+            writer.writeToValue(&io);
+            writer.finishValueWrite();
+
+            status_t reply = NO_INIT;
+            size = sizeof(reply);
+            const status_t ret = mEffectInterface->command(
+                    EFFECT_CMD_SET_PARAM, sizeof(buffer), buffer, &size, &reply);
+            ALOGW_IF(ret != NO_ERROR || reply != NO_ERROR,
+                    "%s: cannot set DAP output %d, status %d, reply %d", __func__, io, ret, reply);
+        }
+
         // Update visualizer latency
         if (memcmp(&mDescriptor.type, SL_IID_VISUALIZATION, sizeof(effect_uuid_t)) == 0) {
             uint32_t buf32[sizeof(effect_param_t) / sizeof(uint32_t) + 2];
